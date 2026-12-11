@@ -22,6 +22,10 @@ impl DockPosition {
         matches!(self, Self::Left | Self::Right)
     }
 
+    pub fn is_top(self) -> bool {
+        matches!(self, Self::Top)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Bottom => "Bottom",
@@ -35,9 +39,20 @@ impl DockPosition {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
-    #[default]
     SmokedObsidian,
+    #[default]
     LiquidGlass,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 2] = [Self::LiquidGlass, Self::SmokedObsidian];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::LiquidGlass => "Liquid Glass",
+            Self::SmokedObsidian => "Smoked Obsidian",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -177,22 +192,39 @@ fn default_glass_frost() -> f32 {
     0.35
 }
 
-fn default_dock_stacks() -> Vec<DockStackConfig> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    if let Some(home_dir) = home {
-        let downloads = PathBuf::from(home_dir).join("Downloads");
-        if downloads.is_dir() {
-            return vec![DockStackConfig {
-                id: "stack:downloads".to_string(),
-                name: "Downloads".to_string(),
-                path: downloads.to_string_lossy().to_string(),
-                icon: StackIcon::Auto,
-                color: StackColor::Auto,
-                custom_icon_path: None,
-            }];
+pub fn default_downloads_stack_in(home_dir: &Path) -> Option<DockStackConfig> {
+    let downloads = home_dir.join("Downloads");
+    if downloads.is_dir() {
+        Some(DockStackConfig {
+            id: "stack:downloads".to_string(),
+            name: "Downloads".to_string(),
+            path: downloads.to_string_lossy().to_string(),
+            icon: StackIcon::Auto,
+            color: StackColor::Auto,
+            custom_icon_path: None,
+        })
+    } else {
+        None
+    }
+}
+
+pub fn default_downloads_stack() -> Option<DockStackConfig> {
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
+    default_downloads_stack_in(&PathBuf::from(home))
+}
+
+pub fn ensure_default_dock_stacks(stacks: &mut Vec<DockStackConfig>) {
+    if stacks.is_empty() {
+        if let Some(dl) = default_downloads_stack() {
+            stacks.push(dl);
         }
     }
-    Vec::new()
+}
+
+fn default_dock_stacks() -> Vec<DockStackConfig> {
+    let mut stacks = Vec::new();
+    ensure_default_dock_stacks(&mut stacks);
+    stacks
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -264,7 +296,7 @@ impl Default for AppConfig {
             dynamic_island_scale: default_dynamic_island_scale(),
             island_notifications_enabled: true,
             dnd_enabled: false,
-            theme: ThemePreset::SmokedObsidian,
+            theme: ThemePreset::LiquidGlass,
             glass_tint: default_glass_tint(),
             glass_refraction: default_glass_refraction(),
             glass_dispersion: default_glass_dispersion(),
@@ -401,7 +433,7 @@ mod tests {
         assert!(cfg.dnd_enabled);
         assert!(!cfg.dynamic_island_enabled);
         assert!(cfg.magnification_enabled);
-        assert_eq!(cfg.theme, ThemePreset::SmokedObsidian);
+        assert_eq!(cfg.theme, ThemePreset::LiquidGlass);
         assert_eq!(
             cfg.weather_location.as_ref().map(|w| w.city.as_str()),
             Some("Singapore")
@@ -439,6 +471,46 @@ mod tests {
         assert_eq!(loaded.dock_height, 96.0);
         assert!(loaded.dnd_enabled);
         assert_eq!(loaded.pinned_apps.len(), 2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn default_downloads_stack_in_seeds_only_when_downloads_exists() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let home = std::env::temp_dir().join(format!("chalzdock_dl_test_{nonce}"));
+        fs::create_dir_all(&home).unwrap();
+        assert!(default_downloads_stack_in(&home).is_none());
+
+        let dl_dir = home.join("Downloads");
+        fs::create_dir_all(&dl_dir).unwrap();
+        let stack = default_downloads_stack_in(&home).expect("downloads stack seeded");
+        assert_eq!(stack.id, "stack:downloads");
+        assert_eq!(stack.name, "Downloads");
+        assert_eq!(
+            stack.icon.resolve_for_folder(&stack.name, &stack.path),
+            StackIcon::Downloads
+        );
+
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn explicit_empty_dock_stacks_is_preserved_across_load_and_sanitize() {
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("chalzdock_empty_stacks_{nonce}"));
+        let path = dir.join("config.json");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(&path, r#"{ "dock_stacks": [] }"#).unwrap();
+
+        let loaded = AppConfig::load_from_path(&path).expect("load config");
+        assert!(loaded.dock_stacks.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

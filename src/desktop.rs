@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -211,6 +211,141 @@ pub fn discover_applications() -> Vec<DesktopEntry> {
     scan_desktop_dirs(&default_application_dirs())
 }
 
+fn split_exec_tokens(exec: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+
+    for ch in exec.chars() {
+        match quote {
+            Some(q) if ch == q => {
+                quote = None;
+            }
+            Some(_) => current.push(ch),
+            None if ch == '"' || ch == '\'' => {
+                quote = Some(ch);
+            }
+            None if ch.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            None => current.push(ch),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn token_basename(token: &str) -> String {
+    token
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(token)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn normalized_exec_key(exec: &str) -> String {
+    let tokens = split_exec_tokens(exec);
+    let mut iter = tokens.iter().peekable();
+
+    // Skip leading `env` wrapper and KEY=VALUE assignments.
+    if let Some(first) = iter.peek() {
+        if token_basename(first) == "env" {
+            iter.next();
+            while let Some(tok) = iter.peek() {
+                if tok.starts_with('-') || (tok.contains('=') && !tok.starts_with('/')) {
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(cmd_tok) = iter.next() else {
+        return String::new();
+    };
+    let base = token_basename(cmd_tok);
+    if base == "flatpak" && iter.peek().is_some_and(|t| t.as_str() == "run") {
+        iter.next();
+        for arg in iter {
+            if !arg.starts_with('-') {
+                return format!("flatpak:{}", arg.trim().to_ascii_lowercase());
+            }
+        }
+    }
+    base
+}
+
+/// Deduplicates dock entries by normalized `name` AND normalized binary basename of `exec`,
+/// preserving the first occurrence of each distinct app.
+pub fn deduplicate_dock_entries(entries: Vec<DesktopEntry>) -> Vec<DesktopEntry> {
+    let mut seen_names: HashSet<String> = HashSet::new();
+    let mut seen_bins: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(entries.len());
+
+    for entry in entries {
+        let norm_name = entry.name.trim().to_ascii_lowercase();
+        let norm_bin = normalized_exec_key(&entry.exec);
+
+        let name_dup = !norm_name.is_empty() && seen_names.contains(&norm_name);
+        let bin_dup = !norm_bin.is_empty() && seen_bins.contains(&norm_bin);
+        if name_dup || bin_dup {
+            continue;
+        }
+
+        if !norm_name.is_empty() {
+            seen_names.insert(norm_name);
+        }
+        if !norm_bin.is_empty() {
+            seen_bins.insert(norm_bin);
+        }
+        out.push(entry);
+    }
+
+    out
+}
+
+/// Resolves explicit `pinned_apps` against the full `discovered` list first (so pinned
+/// apps sharing a name or executable basename are preserved), and applies
+/// `deduplicate_dock_entries` only when falling back to auto-discovered entries.
+pub fn select_dock_entries_from(
+    discovered: Vec<DesktopEntry>,
+    pinned_apps: &[String],
+    max_defaults: usize,
+) -> Vec<DesktopEntry> {
+    if !pinned_apps.is_empty() {
+        let mut selected = Vec::new();
+        for pinned in pinned_apps {
+            let needle = pinned.trim().to_ascii_lowercase();
+            if needle.is_empty() {
+                continue;
+            }
+            if let Some(entry) = discovered.iter().find(|e| {
+                e.id.to_ascii_lowercase() == needle
+                    || e.name.to_ascii_lowercase() == needle
+                    || e.exec.to_ascii_lowercase().starts_with(&needle)
+            }) {
+                if !selected.iter().any(|s: &DesktopEntry| s.id == entry.id) {
+                    selected.push(entry.clone());
+                }
+            }
+        }
+        if !selected.is_empty() {
+            return selected;
+        }
+    }
+
+    deduplicate_dock_entries(discovered)
+        .into_iter()
+        .take(max_defaults)
+        .collect()
+}
+
 fn collect_dir_entries(root: &Path, current: &Path, out: &mut BTreeMap<String, DesktopEntry>) {
     let Ok(read_dir) = fs::read_dir(current) else {
         return;
@@ -349,5 +484,76 @@ Exec=kitty --single-instance %f
         assert_eq!(entries[0].exec, "firefox-nightly");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn deduplicate_dock_entries_removes_duplicate_names_and_exec_basenames() {
+        let mk = |id: &str, name: &str, exec: &str| DesktopEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            exec: exec.to_string(),
+            raw_exec: exec.to_string(),
+            icon: None,
+            terminal: false,
+            categories: Vec::new(),
+            no_display: false,
+            hidden: false,
+            source_path: None,
+        };
+
+        let input = vec![
+            mk("kitty.desktop", "Kitty", "/usr/bin/kitty --single-instance"),
+            mk("kitty-open.desktop", "Kitty Terminal", "kitty"),
+            mk("env-kitty.desktop", "Term", "env TERM=xterm-256color /usr/local/bin/kitty -e zsh"),
+            mk("gnome-term.desktop", "Terminal", "gnome-terminal"),
+            mk("xfce-term.desktop", "terminal", "xfce4-terminal"),
+            mk("flatpak-calc.desktop", "Calculator", "flatpak run org.gnome.Calculator"),
+            mk("flatpak-spotify.desktop", "Spotify", "flatpak run com.spotify.Client"),
+        ];
+
+        let deduped = deduplicate_dock_entries(input);
+        let ids: Vec<&str> = deduped.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "kitty.desktop",
+                "gnome-term.desktop",
+                "flatpak-calc.desktop",
+                "flatpak-spotify.desktop",
+            ]
+        );
+    }
+
+    #[test]
+    fn select_dock_entries_from_resolves_explicit_pins_before_dedup() {
+        let mk = |id: &str, name: &str, exec: &str| DesktopEntry {
+            id: id.to_string(),
+            name: name.to_string(),
+            exec: exec.to_string(),
+            raw_exec: exec.to_string(),
+            icon: None,
+            terminal: false,
+            categories: Vec::new(),
+            no_display: false,
+            hidden: false,
+            source_path: None,
+        };
+
+        let discovered = vec![
+            mk("kitty.desktop", "Kitty", "kitty"),
+            mk("kitty-work.desktop", "Work Terminal", "kitty --class work"),
+            mk("firefox.desktop", "Firefox", "firefox"),
+        ];
+
+        // Explicit pin of second kitty entry would be lost if dedup ran first.
+        let pinned = vec!["kitty-work.desktop".to_string(), "firefox.desktop".to_string()];
+        let selected = select_dock_entries_from(discovered.clone(), &pinned, 8);
+        let ids: Vec<&str> = selected.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["kitty-work.desktop", "firefox.desktop"]);
+
+        // Empty pins fall back to deduplicated defaults.
+        let defaults = select_dock_entries_from(discovered, &[], 8);
+        let def_ids: Vec<&str> = defaults.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(def_ids, vec!["kitty.desktop", "firefox.desktop"]);
     }
 }

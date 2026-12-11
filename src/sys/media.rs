@@ -227,15 +227,34 @@ pub fn query_mpris() -> MediaSnapshot {
 }
 
 #[cfg(target_os = "linux")]
-pub fn send_mpris_command(cmd: MediaCommand) {
-    use std::process::Command;
+fn media_sender() -> &'static std::sync::mpsc::Sender<MediaCommand> {
+    use std::process::{Command, Stdio};
+    use std::sync::{mpsc, OnceLock};
 
-    let arg = match cmd {
-        MediaCommand::TogglePlayPause => "play-pause",
-        MediaCommand::Next => "next",
-        MediaCommand::Previous => "previous",
-    };
-    let _ = Command::new("playerctl").arg(arg).spawn();
+    static SENDER: OnceLock<mpsc::Sender<MediaCommand>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<MediaCommand>();
+        std::thread::spawn(move || {
+            while let Ok(cmd) = rx.recv() {
+                let arg = match cmd {
+                    MediaCommand::TogglePlayPause => "play-pause",
+                    MediaCommand::Next => "next",
+                    MediaCommand::Previous => "previous",
+                };
+                let _ = Command::new("playerctl")
+                    .arg(arg)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+            }
+        });
+        tx
+    })
+}
+
+#[cfg(target_os = "linux")]
+pub fn send_mpris_command(cmd: MediaCommand) {
+    let _ = media_sender().send(cmd);
 }
 
 #[cfg(test)]

@@ -32,9 +32,21 @@ pub struct SystemSnapshot {
     pub ram_pct: u32,
     pub ram_used_gb: f32,
     pub ram_total_gb: f32,
+    pub ram_used_gib: f32,
+    pub ram_total_gib: f32,
     pub battery_pct: Option<u8>,
     pub battery_status: BatteryStatus,
     pub clock_text: String,
+    pub kernel_version: String,
+}
+
+pub fn parse_kernel_osrelease(content: &str) -> String {
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        "Linux".to_string()
+    } else {
+        trimmed.to_string()
+    }
 }
 
 /// Parses the aggregate `cpu` line from `/proc/stat`.
@@ -166,6 +178,7 @@ pub fn parse_power_supply_uevent(content: &str) -> Option<(u8, BatteryStatus)> {
 #[cfg(target_os = "linux")]
 pub struct StatsMonitor {
     prev_cpu: Option<CpuTimes>,
+    kernel_version: String,
 }
 
 #[cfg(target_os = "linux")]
@@ -181,11 +194,21 @@ impl StatsMonitor {
         let prev_cpu = std::fs::read_to_string("/proc/stat")
             .ok()
             .and_then(|s| parse_proc_stat_cpu(&s));
-        Self { prev_cpu }
+        let kernel_version = std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .ok()
+            .map(|s| parse_kernel_osrelease(&s))
+            .unwrap_or_else(|| "Linux".to_string());
+        Self {
+            prev_cpu,
+            kernel_version,
+        }
     }
 
     pub fn sample(&mut self) -> SystemSnapshot {
-        let mut snap = SystemSnapshot::default();
+        let mut snap = SystemSnapshot {
+            kernel_version: self.kernel_version.clone(),
+            ..Default::default()
+        };
 
         if let Ok(stat) = std::fs::read_to_string("/proc/stat") {
             if let Some(curr) = parse_proc_stat_cpu(&stat) {
@@ -197,10 +220,12 @@ impl StatsMonitor {
         }
 
         if let Ok(meminfo) = std::fs::read_to_string("/proc/meminfo") {
-            if let Some((pct, used_gb, total_gb)) = parse_proc_meminfo(&meminfo) {
+            if let Some((pct, used_gib, total_gib)) = parse_proc_meminfo(&meminfo) {
                 snap.ram_pct = pct;
-                snap.ram_used_gb = used_gb;
-                snap.ram_total_gb = total_gb;
+                snap.ram_used_gb = used_gib;
+                snap.ram_total_gb = total_gib;
+                snap.ram_used_gib = used_gib;
+                snap.ram_total_gib = total_gib;
             }
         }
 
@@ -290,5 +315,14 @@ POWER_SUPPLY_CAPACITY=84
         let (cap, status) = parse_power_supply_uevent(bat_uevent).expect("battery");
         assert_eq!(cap, 84);
         assert_eq!(status, BatteryStatus::Charging);
+    }
+
+    #[test]
+    fn kernel_osrelease_trims_and_falls_back() {
+        assert_eq!(
+            parse_kernel_osrelease("6.8.0-45-generic\n"),
+            "6.8.0-45-generic"
+        );
+        assert_eq!(parse_kernel_osrelease("  \n"), "Linux");
     }
 }

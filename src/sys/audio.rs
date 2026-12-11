@@ -98,19 +98,82 @@ pub fn query_audio() -> AudioSnapshot {
     AudioSnapshot::default()
 }
 
+pub fn format_wpctl_volume_scalar(pct: u8) -> String {
+    let clamped = pct.min(100) as f32 / 100.0;
+    format!("{clamped:.2}")
+}
+
+#[cfg(target_os = "linux")]
+enum AudioCmd {
+    ToggleMute,
+    SetVolume(u8),
+}
+
+#[cfg(target_os = "linux")]
+fn run_audio_cmd(prog: &str, args: &[&str]) -> bool {
+    use std::process::{Command, Stdio};
+
+    Command::new(prog)
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+#[cfg(target_os = "linux")]
+fn apply_audio_cmd(cmd: AudioCmd) {
+    match cmd {
+        AudioCmd::ToggleMute => {
+            if !run_audio_cmd("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]) {
+                run_audio_cmd("pactl", &["set-sink-mute", "@DEFAULT_SINK@", "toggle"]);
+            }
+        }
+        AudioCmd::SetVolume(pct) => {
+            let scalar = format_wpctl_volume_scalar(pct);
+            if !run_audio_cmd("wpctl", &["set-volume", "@DEFAULT_AUDIO_SINK@", &scalar]) {
+                let pactl_pct = format!("{}%", pct.min(100));
+                run_audio_cmd("pactl", &["set-sink-volume", "@DEFAULT_SINK@", &pactl_pct]);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn audio_sender() -> &'static std::sync::mpsc::Sender<AudioCmd> {
+    use std::sync::{mpsc, OnceLock};
+
+    static SENDER: OnceLock<mpsc::Sender<AudioCmd>> = OnceLock::new();
+    SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<AudioCmd>();
+        std::thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                let mut latest = first;
+                // Coalesce queued slider drags to the latest SetVolume while preserving ToggleMute.
+                while let Ok(next) = rx.try_recv() {
+                    match (&latest, &next) {
+                        (AudioCmd::SetVolume(_), AudioCmd::SetVolume(_)) => latest = next,
+                        _ => {
+                            apply_audio_cmd(latest);
+                            latest = next;
+                        }
+                    }
+                }
+                apply_audio_cmd(latest);
+            }
+        });
+        tx
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub fn toggle_mute() {
-    use std::process::Command;
+    let _ = audio_sender().send(AudioCmd::ToggleMute);
+}
 
-    if Command::new("wpctl")
-        .args(["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"])
-        .spawn()
-        .is_err()
-    {
-        let _ = Command::new("pactl")
-            .args(["set-sink-mute", "@DEFAULT_SINK@", "toggle"])
-            .spawn();
-    }
+#[cfg(target_os = "linux")]
+pub fn set_volume_pct(pct: u8) {
+    let _ = audio_sender().send(AudioCmd::SetVolume(pct.min(100)));
 }
 
 #[cfg(test)]
@@ -142,5 +205,12 @@ mod tests {
 
         let unmuted = parse_pactl_volume(vol, "Mute: no\n").expect("pactl unmuted");
         assert!(!unmuted.muted);
+    }
+
+    #[test]
+    fn format_wpctl_volume_scalar_clamps_to_unit_interval() {
+        assert_eq!(format_wpctl_volume_scalar(0), "0.00");
+        assert_eq!(format_wpctl_volume_scalar(65), "0.65");
+        assert_eq!(format_wpctl_volume_scalar(140), "1.00");
     }
 }

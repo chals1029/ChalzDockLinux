@@ -55,6 +55,8 @@ pub struct WeatherSnapshot {
     pub wind_kmh: u16,
     pub condition: String,
     pub kind: WeatherKind,
+    #[serde(default)]
+    pub wmo_code: u32,
     pub is_day: bool,
     #[serde(default)]
     pub utc_offset_secs: i32,
@@ -84,6 +86,7 @@ impl Default for WeatherSnapshot {
             wind_kmh: 0,
             condition: String::new(),
             kind: WeatherKind::ClearDay,
+            wmo_code: 0,
             is_day: true,
             utc_offset_secs: 0,
             current_hour_iso: String::new(),
@@ -95,6 +98,24 @@ impl Default for WeatherSnapshot {
             error: None,
             is_custom_location: false,
         }
+    }
+}
+
+pub fn wmo_symbolic_icon(code: u32, is_day: bool) -> &'static str {
+    match code {
+        0 => {
+            if is_day {
+                "weather-clear-symbolic"
+            } else {
+                "weather-clear-night-symbolic"
+            }
+        }
+        1 | 2 => "weather-few-clouds-symbolic",
+        3 | 45 | 48 => "weather-overcast-symbolic",
+        51..=67 | 80..=82 => "weather-showers-symbolic",
+        71..=77 | 85 | 86 => "weather-snow-symbolic",
+        95..=99 => "weather-storm-symbolic",
+        _ => "weather-overcast-symbolic",
     }
 }
 
@@ -419,6 +440,7 @@ pub fn parse_open_meteo_payload(
         wind_kmh,
         condition: condition_label.to_string(),
         kind,
+        wmo_code: wmo as u32,
         is_day,
         utc_offset_secs,
         current_hour_iso,
@@ -570,5 +592,20 @@ mod tests {
         assert_eq!(locs.len(), 2);
         assert_eq!(locs[0].city, "Tokyo");
         assert_eq!(locs[1].country, "United Kingdom");
+    }
+
+    #[test]
+    fn wmo_symbolic_icon_maps_all_weather_groups_cleanly() {
+        assert_eq!(wmo_symbolic_icon(0, true), "weather-clear-symbolic");
+        assert_eq!(wmo_symbolic_icon(0, false), "weather-clear-night-symbolic");
+        assert_eq!(wmo_symbolic_icon(1, true), "weather-few-clouds-symbolic");
+        assert_eq!(wmo_symbolic_icon(2, false), "weather-few-clouds-symbolic");
+        assert_eq!(wmo_symbolic_icon(3, true), "weather-overcast-symbolic");
+        assert_eq!(wmo_symbolic_icon(45, true), "weather-overcast-symbolic");
+        assert_eq!(wmo_symbolic_icon(61, true), "weather-showers-symbolic");
+        assert_eq!(wmo_symbolic_icon(80, false), "weather-showers-symbolic");
+        assert_eq!(wmo_symbolic_icon(73, true), "weather-snow-symbolic");
+        assert_eq!(wmo_symbolic_icon(95, true), "weather-storm-symbolic");
+        assert_eq!(wmo_symbolic_icon(99, false), "weather-storm-symbolic");
     }
 }
