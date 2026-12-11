@@ -79,30 +79,77 @@ window.chalzdock-transparent-win {{
     padding: 6px 14px;
 }}
 
-.chalzdock-app-btn {{
+button.chalzdock-app-btn {{
     background: transparent;
-    border: none;
+    background-image: none;
+    box-shadow: none;
+    border: 1px solid transparent;
     border-radius: 10px;
     padding: 4px;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}}
+
+button.chalzdock-app-btn:hover {{
+    background-color: rgba(228, 228, 231, 0.12);
+    border-color: rgba(228, 228, 231, 0.18);
+}}
+
+button.chalzdock-pill-btn {{
+    background: rgba(255, 255, 255, 0.08);
+    background-image: none;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    color: #E4E4E7;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 7px;
+    font-size: 11px;
+    font-weight: 600;
+    transition: background-color 140ms ease, border-color 140ms ease;
+}}
+
+button.chalzdock-pill-btn:hover {{
+    background: rgba(255, 255, 255, 0.16);
+    border-color: rgba(255, 255, 255, 0.26);
+}}
+
+button.chalzdock-play-btn {{
+    background: #E4E4E7;
+    background-image: none;
+    box-shadow: none;
+    text-shadow: none;
+    -gtk-icon-shadow: none;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 999px;
+    color: #08090B;
+    min-width: 26px;
+    min-height: 26px;
+    padding: 0 6px;
     transition: background-color 140ms ease;
 }}
 
-.chalzdock-app-btn:hover {{
-    background-color: rgba(228, 228, 231, 0.12);
+button.chalzdock-play-btn:hover {{
+    background: #FFFFFF;
 }}
 
-.chalzdock-pill-btn {{
-    background-color: rgba(24, 24, 27, 0.55);
-    border: 1px solid rgba(255, 255, 255, 0.08);
+.chalzdock-island-sep {{
+    background-color: rgba(255, 255, 255, 0.14);
+    min-width: 1px;
+    min-height: 16px;
+    margin: 0 2px;
+}}
+
+.chalzdock-dnd-pill {{
+    background: rgba(139, 92, 246, 0.22);
+    border: 1px solid rgba(167, 139, 250, 0.40);
     border-radius: 999px;
-    color: #E4E4E7;
+    color: #DDD6FE;
     padding: 2px 8px;
-    font-size: 12px;
-    font-weight: 500;
-}}
-
-.chalzdock-pill-btn:hover {{
-    background-color: rgba(36, 36, 41, 0.85);
+    font-size: 11px;
+    font-weight: 600;
 }}
 
 .chalzdock-divider {{
@@ -223,18 +270,25 @@ fn build_shell(app: &Application, cfg: &AppConfig) {
 
             let media_snap: MediaSnapshot = media::query_mpris();
             island.media_label.set_text(&media_snap.display_label());
-            island
-                .play_btn
-                .set_label(if media_snap.is_playing { "⏸" } else { "▶" });
+            island.play_icon.set_icon_name(Some(if media_snap.is_playing {
+                "media-playback-pause-symbolic"
+            } else {
+                "media-playback-start-symbolic"
+            }));
 
             let audio_snap: AudioSnapshot = audio::query_audio();
             if audio_snap.available {
-                let vol_txt = if audio_snap.muted {
-                    "🔇".to_string()
+                island.volume_icon.set_icon_name(Some(if audio_snap.muted {
+                    "audio-volume-muted-symbolic"
                 } else {
-                    format!("🔊 {}%", audio_snap.volume_pct)
+                    "audio-volume-high-symbolic"
+                }));
+                let vol_txt = if audio_snap.muted {
+                    "Mute".to_string()
+                } else {
+                    format!("{}%", audio_snap.volume_pct)
                 };
-                island.volume_btn.set_label(&vol_txt);
+                island.volume_label.set_text(&vol_txt);
             }
 
             if let Ok(guard) = weather_poll.lock() {
@@ -245,7 +299,7 @@ fn build_shell(app: &Application, cfg: &AppConfig) {
                 }
             }
 
-            island.dnd_label.set_visible(dnd_enabled);
+            island.dnd_box.set_visible(dnd_enabled);
         }
 
         glib::ControlFlow::Continue
@@ -399,9 +453,10 @@ struct IslandHandles {
     clock_label: Label,
     weather_label: Label,
     media_label: Label,
-    play_btn: Button,
-    volume_btn: Button,
-    dnd_label: Label,
+    play_icon: Image,
+    volume_icon: Image,
+    volume_label: Label,
+    dnd_box: GtkBox,
 }
 
 fn build_island_window(
@@ -441,15 +496,33 @@ fn build_island_window(
     let weather_label = Label::new(Some("Weather --°C"));
     weather_label.add_css_class("chalzdock-muted");
 
-    let prev_btn = Button::with_label("⏮");
+    let sep_left = Separator::new(Orientation::Vertical);
+    sep_left.add_css_class("chalzdock-island-sep");
+
+    let prev_icon = Image::from_icon_name("media-skip-backward-symbolic");
+    prev_icon.set_pixel_size(13);
+    let prev_btn = Button::builder()
+        .child(&prev_icon)
+        .tooltip_text("Previous track")
+        .build();
     prev_btn.add_css_class("chalzdock-pill-btn");
     prev_btn.connect_clicked(|_| media::send_mpris_command(MediaCommand::Previous));
 
-    let play_btn = Button::with_label("▶");
-    play_btn.add_css_class("chalzdock-pill-btn");
+    let play_icon = Image::from_icon_name("media-playback-start-symbolic");
+    play_icon.set_pixel_size(13);
+    let play_btn = Button::builder()
+        .child(&play_icon)
+        .tooltip_text("Play / Pause")
+        .build();
+    play_btn.add_css_class("chalzdock-play-btn");
     play_btn.connect_clicked(|_| media::send_mpris_command(MediaCommand::TogglePlayPause));
 
-    let next_btn = Button::with_label("⏭");
+    let next_icon = Image::from_icon_name("media-skip-forward-symbolic");
+    next_icon.set_pixel_size(13);
+    let next_btn = Button::builder()
+        .child(&next_icon)
+        .tooltip_text("Next track")
+        .build();
     next_btn.add_css_class("chalzdock-pill-btn");
     next_btn.connect_clicked(|_| media::send_mpris_command(MediaCommand::Next));
 
@@ -458,22 +531,49 @@ fn build_island_window(
     media_label.set_max_width_chars(24);
     media_label.set_ellipsize(gtk4::pango::EllipsizeMode::End);
 
-    let volume_btn = Button::with_label("🔊 --%");
+    let sep_right = Separator::new(Orientation::Vertical);
+    sep_right.add_css_class("chalzdock-island-sep");
+
+    let volume_icon = Image::from_icon_name("audio-volume-high-symbolic");
+    volume_icon.set_pixel_size(13);
+    let volume_label = Label::new(Some("--%"));
+    let volume_inner = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(5)
+        .valign(Align::Center)
+        .build();
+    volume_inner.append(&volume_icon);
+    volume_inner.append(&volume_label);
+    let volume_btn = Button::builder()
+        .child(&volume_inner)
+        .tooltip_text("Toggle mute")
+        .build();
     volume_btn.add_css_class("chalzdock-pill-btn");
     volume_btn.connect_clicked(|_| audio::toggle_mute());
 
-    let dnd_label = Label::new(Some("🌙 Focus"));
-    dnd_label.add_css_class("chalzdock-muted");
-    dnd_label.set_visible(cfg.dnd_enabled);
+    let dnd_icon = Image::from_icon_name("weather-clear-night-symbolic");
+    dnd_icon.set_pixel_size(12);
+    let dnd_text = Label::new(Some("Focus"));
+    let dnd_box = GtkBox::builder()
+        .orientation(Orientation::Horizontal)
+        .spacing(4)
+        .valign(Align::Center)
+        .build();
+    dnd_box.add_css_class("chalzdock-dnd-pill");
+    dnd_box.append(&dnd_icon);
+    dnd_box.append(&dnd_text);
+    dnd_box.set_visible(cfg.dnd_enabled);
 
     capsule.append(&clock_label);
     capsule.append(&weather_label);
+    capsule.append(&sep_left);
     capsule.append(&prev_btn);
     capsule.append(&play_btn);
     capsule.append(&next_btn);
     capsule.append(&media_label);
+    capsule.append(&sep_right);
     capsule.append(&volume_btn);
-    capsule.append(&dnd_label);
+    capsule.append(&dnd_box);
 
     win.set_child(Some(&capsule));
 
@@ -482,8 +582,9 @@ fn build_island_window(
         clock_label,
         weather_label,
         media_label,
-        play_btn,
-        volume_btn,
-        dnd_label,
+        play_icon,
+        volume_icon,
+        volume_label,
+        dnd_box,
     }
 }
